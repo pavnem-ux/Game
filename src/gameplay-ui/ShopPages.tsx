@@ -31,8 +31,9 @@ import {
   TierFrame,
   disabledReason,
 } from './kit';
-import { StatName, rarityColor, rarityTier, slottedLines } from './item-view';
+import { ItemArt, StatName, rarityColor, rarityTier, slottedLines } from './item-view';
 import { EN, formatNumber } from './strings-en';
+import { HomeButton } from './meta/HomeButton';
 
 /**
  * Task 40 shop: Common and Uncommon items at item level = the class level — per slot one Common
@@ -71,6 +72,7 @@ export function ShopPage() {
   return (
     <div className="campaign-page shop-page">
       <header className="meta-page-head">
+        <HomeButton />
         <h2 className="meta-title">Shop</h2>
         <Tabs
           label="Shop slots"
@@ -237,7 +239,7 @@ function OfferRow({
             >
               <TierFrame tier={rarityTier(item.rarity)} className="shop-offer">
                 <div className="shop-offer-head">
-                  <ItemIcon templateId={itemIconId(item)} size="itemSmall" />
+                  <ItemArt item={item} size="itemSmall" />
                   <strong style={{ color: rarityColor(item.rarity) }}>{name}</strong>
                   <small>L{item.itemLevel}</small>
                   {better && <span className="bag-marker better">better</span>}
