@@ -1,101 +1,159 @@
-import { useState, useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { uiSound } from '../sound';
 import { CHARACTER_CLASSES } from '../../character-stats';
 import type { CharacterClass } from '../../character-stats';
 import { CLASS_LABELS } from '../../gameplay';
 import {
+  AFFIX_RULES,
+  LEGENDARY_TEXT,
+  isLegendaryId,
+  bagCapacity,
+  statSummary,
+  canReforge,
+  nextExpansionPrice,
+  reforgeCost,
   GEAR_SLOTS,
+  RARITIES,
   SLOT_LABELS,
-  findItem,
-  isEligible,
-  isUpgradeable,
-  itemDisplayName,
-  itemLevel,
-  permanentStats,
+  SLOT_UPGRADE_RULES,
+  bagView,
+  equipBlock,
+  equippedBy,
+  findOwned,
+  isBetter,
+  isStarterUid,
+  itemName,
+  lowRaritySalvage,
+  nextSlotMilestone,
+  salvageOre,
+  salvageTotal,
+  slotMainMultiplier,
+  slotSecondaryMultiplier,
+  slotUpgradeCost,
   starterWeapon,
-  TIER_CONFIG,
 } from '../../equipment';
-import type { GearItem, GearSlot, Loadout, Tier } from '../../equipment';
+import type {
+  AffixStat,
+  BagSort,
+  GearSlot,
+  ItemInstance,
+  Rarity,
+  StatSummaryLine,
+} from '../../equipment';
+import { equipmentStateOf } from '../../profile';
 import { campaignStore } from '../campaign-state';
-import {
-  Button,
-  ClassEmblem,
-  CompareList,
-  Panel,
-  STAT_ROWS,
-  Tabs,
-  TierFrame,
-  ItemIcon,
-  Tooltip,
-  compareStats,
-  formatStat,
-} from '../kit';
-import { EN } from '../strings-en';
-import { ItemStats, REFUSALS, tierLabel } from '../ShopPages';
-import { TierRows } from './TierRows';
-import { PET_CONFIG, isPetId, petLevel } from '../../pets';
+import { Button, ClassEmblem, ConfirmModal, CurrencyIcon, Panel, Tabs, TierFrame } from '../kit';
+import { PET_CONFIG, isPetId, petAura, petLevel } from '../../pets';
 import { PetPortrait } from '../pets/PetPortrait';
 import { petLevelLabel } from '../pets/pet-text';
+import { EN, formatNumber } from '../strings-en';
+import { REFUSALS } from '../ShopPages';
+import {
+  ItemArt,
+  StatName,
+  rarityColor,
+  rarityLabel,
+  rarityTier,
+  slottedLines,
+  statNumber,
+} from '../item-view';
+import { HomeButton } from './HomeButton';
 
-const E = EN.meta.equipment;
+const B = EN.meta.bag;
 type SlotFilter = GearSlot | 'all';
+type RarityFilter = Rarity | 'all';
+/** A pending salvage: first the total, then (with any Legendary) a separate confirmation. */
+type Salvage = { uids: readonly string[]; step: 'total' | 'legendary' };
 
 /**
- * Task 13 §3 Equipment: paper doll (class silhouette with the 4 slots around it), owned items grid
- * with slot filters, compare tooltip on hover and a compare preview on selection («Equip»),
- * unequip, link to the shop, final stats. Purchases/equipping stay in the existing store/profile
- * functions (one validated save per action).
+ * Equipment screen (Task 41 bag + Task 45 layout): the paper doll with the slot upgrade and the
+ * Stats panel (left); the bag grid with filters, sort, markers and multi-select salvage and the
+ * selected item's card with slot-bonus stats and differences, Equip / Salvage (right). Every change is one
+ * validated save through the campaign store.
  */
 export function EquipmentPage() {
   const ui = useSyncExternalStore(campaignStore.subscribe, campaignStore.getSnapshot);
   const profile = ui.progression.profile;
   const [shown, setShown] = useState<CharacterClass | null>(null);
-  const [filter, setFilter] = useState<SlotFilter>('all');
+  const [slot, setSlot] = useState<GearSlot>('weapon');
+  const [slotFilter, setSlotFilter] = useState<SlotFilter>('all');
+  const [rarity, setRarity] = useState<RarityFilter>('all');
+  const [sort, setSort] = useState<BagSort>('level');
+  const [allClasses, setAllClasses] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
-  // Task 22: details of the item equipped in a paper-doll slot.
-  const [slotDetail, setSlotDetail] = useState<GearSlot | null>(null);
-  const [hovered, setHovered] = useState<string | null>(null);
+  const [marking, setMarking] = useState(false);
+  const [marked, setMarked] = useState<readonly string[]>([]);
+  const [salvage, setSalvage] = useState<Salvage | null>(null);
   const [message, setMessage] = useState('');
+  const [expanding, setExpanding] = useState(false);
+  const [reforging, setReforging] = useState<{ uid: string; stat: AffixStat } | null>(null);
+  // Viewing an item's card clears its «new» marker (saved).
+  useEffect(() => {
+    if (selected) campaignStore.markItemsSeen([selected]);
+  }, [selected]);
   if (!profile) return <p className="campaign-empty">Profile unavailable.</p>;
   const cls = shown ?? ui.viewClass ?? profile.selectedClass;
   const progress = profile.classes[cls];
+  const loadouts = equipmentStateOf(profile).loadouts;
   const loadout = progress.loadout;
-  const stats = (l: Loadout | null) =>
-    permanentStats(cls, progress.level, progress.talents, l, profile.itemLevels);
-  const withGear = stats(loadout);
-  const without = stats(null);
-  const owned: GearItem[] = [
-    starterWeapon(cls),
-    ...profile.ownedItems.map((id) => findItem(id)).filter((i): i is GearItem => !!i),
-  ].filter((i) => isEligible(i, cls, i.slot) && (filter === 'all' || i.slot === filter));
-  const isEquipped = (item: GearItem) => loadout[item.slot] === item.id;
-  // Task 19: names and stats at the item's forge level («Ring of Precision +3»).
-  const levelOf = (item: GearItem) => itemLevel(profile.itemLevels, item.id);
-  const nameOf = (item: GearItem) => itemDisplayName(item, levelOf(item));
-  const preview = (id: string | null) => {
-    const item = id ? findItem(id) : null;
-    if (!item || isEquipped(item)) return null;
-    return { item, deltas: compareStats(withGear, stats({ ...loadout, [item.slot]: item.id })) };
+  const find = (uid: string | null) => (uid ? findOwned(profile.items, uid, cls) : null);
+  const worn = (s: GearSlot) => find(loadout[s]);
+  const level = (s: GearSlot) => progress.slotLevels[s];
+  const isNew = (uid: string) => profile.newItems.includes(uid);
+  const wornBy = (uid: string) => equippedBy(loadouts, uid);
+  const grid = bagView(profile.items, {
+    characterClass: cls,
+    rarity,
+    slot: slotFilter,
+    showAllClasses: allClasses,
+    sort,
+  });
+  // The class's starter weapon is not in the bag, but stays selectable to re-equip it.
+  const starter = starterWeapon(cls);
+  const showStarter = (slotFilter === 'all' || slotFilter === 'weapon') && rarity !== 'legendary';
+  const card = find(selected) ?? (selected ? null : worn(slot));
+  const lowRarity = lowRaritySalvage(profile.items, loadouts);
+  const itemsOf = (uids: readonly string[]) =>
+    uids.map((u) => profile.items.find((i) => i.uid === u)).filter((i): i is ItemInstance => !!i);
+  const flash = (refused: string | null, ok: string) => {
+    uiSound(refused ? 'ui-error' : 'ui-confirm');
+    setMessage(refused ? (REFUSALS[refused] ?? B.failed) : ok);
   };
-  const chosen = preview(selected);
-  const equippedDetail = slotDetail && loadout[slotDetail] ? findItem(loadout[slotDetail]!) : null;
-  const tierColor = (item: GearItem) =>
-    item.tier === 0 ? undefined : TIER_CONFIG[item.tier as Tier].color;
-  const hover = hovered !== selected ? preview(hovered) : null;
-  const equip = (id: string) => {
-    const refused = campaignStore.equipItem(cls, id);
-    if (refused) uiSound('ui-error');
-    setMessage(refused ? (REFUSALS[refused] ?? E.equipFailed) : '');
-    setSelected(null);
+  const runSalvage = (uids: readonly string[]) => {
+    const ore = salvageTotal(itemsOf(uids));
+    const refused = campaignStore.salvageItems(uids);
+    flash(refused, B.salvaged(uids.length, ore));
+    if (!refused) {
+      setMarked([]);
+      setMarking(false);
+      if (selected && uids.includes(selected)) setSelected(null);
+    }
+    setSalvage(null);
   };
-  const unequip = (slot: GearSlot) => {
-    const refused = campaignStore.unequipSlot(cls, slot);
-    setMessage(refused ? E.unequipFailed : '');
+  const askSalvage = (uids: readonly string[]) => {
+    if (uids.length) setSalvage({ uids, step: 'total' });
   };
+  // ── Left: the upgrade of the selected slot ──
+  const lv = level(slot);
+  const atMax = lv >= SLOT_UPGRADE_RULES.maxLevel;
+  const cost = atMax ? null : slotUpgradeCost(lv + 1);
+  const short = cost
+    ? [
+        profile.gold < cost.gold ? B.needGold(cost.gold - profile.gold) : null,
+        profile.ore < cost.ore ? B.needOre(cost.ore - profile.ore) : null,
+      ].filter((s): s is string => !!s)
+    : [];
+  const milestone = nextSlotMilestone(lv);
+  // Task 45: the active pet's aura is part of the Stats values (marked «pet»).
+  const activePet = profile.activePet && isPetId(profile.activePet) ? profile.activePet : null;
+  const aura = activePet ? petAura(activePet, petLevel(profile.petLevels, activePet)) : undefined;
+  const expansionPrice = nextExpansionPrice(profile.bagExpansions);
+  const reforgeTarget = reforging ? profile.items.find((i) => i.uid === reforging.uid) : null;
   return (
-    <div className="equipment-screen">
+    <div className="bag-screen equipment-screen">
       <header className="meta-page-head">
-        <h2 className="meta-title">{E.title}</h2>
+        <HomeButton />
+        <h2 className="meta-title">{B.title}</h2>
         <Tabs
           label="Equipment class"
           items={CHARACTER_CLASSES.map((c) => ({ id: c, label: CLASS_LABELS[c] }))}
@@ -103,253 +161,573 @@ export function EquipmentPage() {
           onChange={(c) => {
             setShown(c);
             setSelected(null);
-            setSlotDetail(null);
+            setMarked([]);
           }}
         />
         <Button variant="ghost" className="meta-push" onClick={() => campaignStore.setPage('shop')}>
-          ⚖ {E.toShop} →
+          ⚖ {EN.meta.equipment.toShop} →
         </Button>
       </header>
-      <section className="equipment-layout" aria-label={`Equipment: ${CLASS_LABELS[cls]}`}>
-        <div className="paper-doll">
-          <div className={`doll-figure doll-${cls}`} aria-hidden="true">
-            <DollSilhouette />
-            <ClassEmblem characterClass={cls} size={56} glow />
-          </div>
-          {GEAR_SLOTS.map((slot) => {
-            const item = loadout[slot] ? findItem(loadout[slot]!) : null;
-            return (
-              <TierFrame
-                key={slot}
-                tier={item?.tier ?? 0}
-                className={`doll-slot doll-slot-${slot} ${filter === slot ? 'active' : ''}`}
-              >
-                <button
-                  className="doll-slot-button"
-                  aria-label={`${SLOT_LABELS[slot]}: ${item ? `${nameOf(item)}, details` : E.empty}`}
-                  aria-pressed={item ? slotDetail === slot : filter === slot}
-                  onClick={() => {
-                    // Task 22: a filled slot opens the item details; an empty one filters the list.
-                    if (item) {
-                      setSlotDetail(slotDetail === slot ? null : slot);
-                      setSelected(null);
-                    } else setFilter(filter === slot ? 'all' : slot);
-                  }}
+      {message && (
+        <p className="shop-message" role="status">
+          {message}
+        </p>
+      )}
+      <section className="bag-layout" aria-label={`Equipment: ${CLASS_LABELS[cls]}`}>
+        <Panel title={B.equipped} className="bag-equipped" role="group" aria-label={B.equipped}>
+          {/* Task 45: the paper doll is back — slot cards around the class figure, pet below. */}
+          <div className="paper-doll">
+            <div className={`doll-figure doll-${cls}`} aria-hidden="true">
+              <DollSilhouette />
+              <ClassEmblem characterClass={cls} size={56} glow />
+            </div>
+            {GEAR_SLOTS.map((s) => {
+              const item = worn(s);
+              return (
+                <TierFrame
+                  key={s}
+                  tier={item && !isStarterUid(item.uid) ? rarityTier(item.rarity) : 0}
+                  className={`doll-slot doll-slot-${s} ${slot === s ? 'active' : ''}`}
                 >
-                  {item && (
-                    <ItemIcon templateId={item.templateId} size="itemSlot" level={levelOf(item)} />
-                  )}
-                  <small>{SLOT_LABELS[slot]}</small>
-                  <strong>{item ? nameOf(item) : E.empty}</strong>
-                  {item && <span className="doll-tier">{tierLabel(item)}</span>}
-                </button>
-                {item && !item.starter && (
-                  <Button
-                    variant="ghost"
-                    size="s"
-                    aria-label={`${E.unequip}: ${SLOT_LABELS[slot]}`}
-                    onClick={() => unequip(slot)}
+                  <span className="doll-slot-level" aria-hidden="true">
+                    +{level(s)}
+                  </span>
+                  <button
+                    className="doll-slot-button"
+                    aria-pressed={slot === s}
+                    aria-label={`${SLOT_LABELS[s]} +${level(s)}: ${item ? itemName(item) : B.empty}`}
+                    onClick={() => {
+                      setSlot(s);
+                      setSlotFilter(s);
+                      setSelected(null);
+                    }}
                   >
-                    {E.unequip}
+                    {item && <ItemArt item={item} size="itemSlot" />}
+                    <small>{SLOT_LABELS[s]}</small>
+                    <strong style={item ? { color: rarityColor(item.rarity) } : undefined}>
+                      {item ? itemName(item) : B.empty}
+                    </strong>
+                  </button>
+                </TierFrame>
+              );
+            })}
+            <PetSlot />
+          </div>
+          <div className="bag-upgrade" role="group" aria-label="Slot upgrade">
+            <h4>
+              {SLOT_LABELS[slot]} +{lv}
+            </h4>
+            <p className="meta-note">
+              {B.bonuses(
+                statNumber(slotMainMultiplier(lv), 2),
+                statNumber(slotSecondaryMultiplier(lv), 2),
+              )}
+            </p>
+            <p className="meta-note">{milestone ? B.nextMilestone(milestone) : B.allMilestones}</p>
+            <Button
+              variant="primary"
+              disabledReason={atMax ? B.maxed : short.length ? short.join(' · ') : null}
+              onClick={() =>
+                flash(campaignStore.upgradeSlot(cls, slot), B.upgraded(SLOT_LABELS[slot], lv + 1))
+              }
+            >
+              {atMax ? B.maxed : B.upgrade(lv + 1)}
+              {cost && (
+                <span className="price-badge">
+                  <CurrencyIcon kind="gold" label="Gold" /> {formatNumber(cost.gold)}{' '}
+                  <CurrencyIcon kind="ore" label="Ore" /> {formatNumber(cost.ore)}
+                </span>
+              )}
+            </Button>
+            {short.length > 0 && <p className="bag-short">{short.join(' · ')}</p>}
+          </div>
+          {/* Task 44: the class's run-start totals, previewing the open item if equipped. */}
+          <StatsPanel
+            lines={statSummary(
+              cls,
+              progress.level,
+              progress.talents,
+              loadout,
+              profile.items,
+              progress.slotLevels,
+              aura,
+            )}
+            preview={
+              card && loadout[card.slot] !== card.uid && !equipBlock(card, cls, progress.level)
+                ? statSummary(
+                    cls,
+                    progress.level,
+                    progress.talents,
+                    { ...loadout, [card.slot]: card.uid },
+                    profile.items,
+                    progress.slotLevels,
+                    aura,
+                  )
+                : null
+            }
+          />
+        </Panel>
+        <div className="bag-side">
+          <Panel
+            title={
+              <span
+                className={
+                  profile.items.length > bagCapacity(profile.bagExpansions) ? 'bag-over' : undefined
+                }
+              >
+                {B.count(profile.items.length, bagCapacity(profile.bagExpansions))}
+              </span>
+            }
+            className="bag-items"
+            actions={
+              <>
+                {expansionPrice !== null && (
+                  <Button
+                    size="s"
+                    variant="ghost"
+                    disabledReason={
+                      profile.gold < expansionPrice
+                        ? B.needGold(expansionPrice - profile.gold)
+                        : null
+                    }
+                    onClick={() => setExpanding(true)}
+                  >
+                    {B.expand} ·{' '}
+                    <span className="price-badge">
+                      <CurrencyIcon kind="gold" label="Gold" /> {formatNumber(expansionPrice)}
+                    </span>
                   </Button>
                 )}
-              </TierFrame>
-            );
-          })}
-          <PetSlot />
-        </div>
-        <div className="equipment-side">
-          {/* Task 22: the details / «Equip» panel sits at the top of the item area (sticky on
-              phones), never at the bottom of the page. */}
-          {(chosen || equippedDetail || message) && (
-            <div className="equipment-detail">
-              {equippedDetail && slotDetail && (
-                <Panel
-                  className="equipment-preview equipped-detail"
-                  role="group"
-                  aria-label="Equipped item"
-                  title={nameOf(equippedDetail)}
+                <Button
+                  size="s"
+                  variant={marking ? 'primary' : 'ghost'}
+                  aria-pressed={marking}
+                  onClick={() => {
+                    setMarking(!marking);
+                    setMarked([]);
+                  }}
                 >
-                  <ItemIcon
-                    templateId={equippedDetail.templateId}
-                    size="itemDetail"
-                    level={levelOf(equippedDetail)}
-                  />
-                  <p className="equipped-detail-meta">
-                    {SLOT_LABELS[slotDetail]} ·{' '}
-                    <span style={{ color: tierColor(equippedDetail) }}>
-                      {tierLabel(equippedDetail)}
-                    </span>
-                    {levelOf(equippedDetail) > 0 && ` · +${levelOf(equippedDetail)}`}
-                  </p>
-                  <ItemStats item={equippedDetail} level={levelOf(equippedDetail)} />
-                  <div className="preview-actions">
-                    {!equippedDetail.starter && (
-                      <Button
-                        onClick={() => {
-                          unequip(slotDetail);
-                          setSlotDetail(null);
-                        }}
-                      >
-                        {E.unequip}
-                      </Button>
-                    )}
-                    {isUpgradeable(equippedDetail) && (
-                      <Button
-                        variant="primary"
-                        onClick={() =>
-                          campaignStore.openForge(equippedDetail.id, {
-                            page: 'equipment',
-                            characterClass: cls,
-                          })
-                        }
-                      >
-                        ⚒ {E.upgradeInForge}
-                      </Button>
-                    )}
-                    <Button variant="ghost" onClick={() => setSlotDetail(null)}>
-                      {E.close}
-                    </Button>
-                  </div>
-                </Panel>
-              )}
-              {chosen && (
-                <Panel
-                  className="equipment-preview"
-                  role="group"
-                  aria-label="Equipment preview"
-                  title={E.compare(nameOf(chosen.item))}
-                >
-                  <ItemIcon
-                    templateId={chosen.item.templateId}
-                    size="itemDetail"
-                    level={levelOf(chosen.item)}
-                  />
-                  <CompareList deltas={chosen.deltas} empty={E.noChange} />
-                  <div className="preview-actions">
-                    <Button variant="primary" onClick={() => equip(chosen.item.id)}>
-                      {E.equip}
-                    </Button>
-                    {isUpgradeable(chosen.item) && (
-                      <Button
-                        onClick={() =>
-                          campaignStore.openForge(chosen.item.id, {
-                            page: 'equipment',
-                            characterClass: cls,
-                          })
-                        }
-                      >
-                        ⚒ {EN.meta.forge.toForge}
-                      </Button>
-                    )}
-                    <Button onClick={() => setSelected(null)}>{EN.meta.modal.cancel}</Button>
-                  </div>
-                </Panel>
-              )}
-              {message && (
-                <p className="shop-message" role="status">
-                  {message}
-                </p>
-              )}
-            </div>
-          )}
-          <Panel
-            title={E.owned}
-            className="owned-panel"
-            actions={
+                  {B.select}
+                </Button>
+              </>
+            }
+          >
+            <div className="bag-filters">
+              <Tabs
+                label="Filter by rarity"
+                items={[
+                  { id: 'all' as RarityFilter, label: B.all },
+                  ...RARITIES.map((r) => ({ id: r as RarityFilter, label: rarityLabel(r) })),
+                ]}
+                value={rarity}
+                onChange={setRarity}
+              />
               <Tabs
                 label="Filter by slot"
                 items={[
-                  { id: 'all' as SlotFilter, label: E.all },
+                  { id: 'all' as SlotFilter, label: B.all },
                   ...GEAR_SLOTS.map((s) => ({ id: s as SlotFilter, label: SLOT_LABELS[s] })),
                 ]}
-                value={filter}
-                onChange={setFilter}
+                value={slotFilter}
+                onChange={setSlotFilter}
               />
-            }
-          >
-            {owned.length === 0 ? (
-              <p className="meta-empty">{E.noItems}</p>
+              <Tabs
+                label="Sort"
+                items={[
+                  { id: 'level' as BagSort, label: B.sortLevel },
+                  { id: 'rarity' as BagSort, label: B.sortRarity },
+                  { id: 'newest' as BagSort, label: B.sortNewest },
+                ]}
+                value={sort}
+                onChange={setSort}
+              />
+              {slotFilter === 'weapon' && (
+                <label className="bag-toggle">
+                  <input
+                    type="checkbox"
+                    checked={allClasses}
+                    onChange={(e) => setAllClasses(e.target.checked)}
+                  />{' '}
+                  {B.allClasses}
+                </label>
+              )}
+            </div>
+            {marking && (
+              <div className="bag-bulk">
+                <Button
+                  variant="danger"
+                  size="s"
+                  disabledReason={marked.length ? null : B.markFirst}
+                  onClick={() => askSalvage(marked)}
+                >
+                  {B.salvageMarked(marked.length, salvageTotal(itemsOf(marked)))}
+                </Button>
+                <Button
+                  size="s"
+                  disabledReason={lowRarity.length ? null : B.nothingLow}
+                  onClick={() => askSalvage(lowRarity)}
+                >
+                  {B.salvageLow(salvageTotal(itemsOf(lowRarity)))}
+                </Button>
+              </div>
+            )}
+            {grid.length === 0 && !showStarter ? (
+              <p className="meta-empty">{B.noItems}</p>
             ) : (
-              <TierRows
-                items={owned}
-                label={E.owned}
-                className="owned-rows"
-                render={(item) => (
-                  <li key={item.id} className="owned-cell">
-                    <TierFrame tier={item.tier}>
-                      <button
-                        className={`item-card ${selected === item.id ? 'selected' : ''}`}
-                        aria-pressed={selected === item.id}
-                        aria-label={`${nameOf(item)}${isEquipped(item) ? `, ${E.equipped.toLowerCase()}` : ''}`}
-                        onClick={() => {
-                          setSelected(selected === item.id ? null : item.id);
-                          setSlotDetail(null);
-                        }}
-                        // Task 16: pointer events (mouse only: a touch tap must not leave a stuck
-                        // hover preview; a tap selects the item instead).
-                        onPointerEnter={(e) => e.pointerType === 'mouse' && setHovered(item.id)}
-                        onPointerLeave={(e) => e.pointerType === 'mouse' && setHovered(null)}
-                        onFocus={() => setHovered(item.id)}
-                        onBlur={() => setHovered(null)}
-                      >
-                        <ItemIcon
-                          templateId={item.templateId}
-                          size="itemCard"
-                          level={levelOf(item)}
-                        />
-                        <strong>{nameOf(item)}</strong>
-                        <small className="item-tier">
-                          {SLOT_LABELS[item.slot]} · {tierLabel(item)}
-                        </small>
-                        <ItemStats item={item} level={levelOf(item)} />
-                        {isEquipped(item) && <span className="item-stamp">{E.equipped}</span>}
-                      </button>
-                    </TierFrame>
-                    {hover?.item.id === item.id && (
-                      <Tooltip placement="top">
-                        <strong className="compare-title">
-                          <ItemIcon templateId={item.templateId} size="itemSmall" />
-                          {E.compare(nameOf(item))}
-                        </strong>
-                        <CompareList deltas={hover.deltas} empty={E.noChange} />
-                      </Tooltip>
-                    )}
-                  </li>
-                )}
+              <ul className="bag-grid" aria-label="Bag items">
+                {[...(showStarter ? [starter] : []), ...grid].map((item) => {
+                  const starterItem = isStarterUid(item.uid);
+                  const equippedHere = loadout[item.slot] === item.uid;
+                  const better =
+                    !equippedHere && isBetter(item, loadouts, profile.items, cls, level(item.slot));
+                  const locked = wornBy(item.uid).length > 0;
+                  const isMarked = marked.includes(item.uid);
+                  const name = itemName(item);
+                  return (
+                    <li key={item.uid}>
+                      <TierFrame tier={starterItem ? 0 : rarityTier(item.rarity)}>
+                        <button
+                          className={`bag-cell ${selected === item.uid ? 'selected' : ''} ${isMarked ? 'marked' : ''}`}
+                          aria-pressed={marking ? isMarked : selected === item.uid}
+                          aria-label={[
+                            name,
+                            `L${item.itemLevel}`,
+                            isNew(item.uid) ? B.markerNew : null,
+                            better ? B.markerBetter : null,
+                            equippedHere ? B.markerEquipped : null,
+                          ]
+                            .filter(Boolean)
+                            .join(', ')}
+                          title={name}
+                          onClick={() => {
+                            if (marking) {
+                              if (starterItem || locked) return;
+                              setMarked(
+                                isMarked
+                                  ? marked.filter((u) => u !== item.uid)
+                                  : [...marked, item.uid],
+                              );
+                            } else setSelected(selected === item.uid ? null : item.uid);
+                          }}
+                        >
+                          <ItemArt item={item} size="itemCard" />
+                          <span className="bag-cell-level">L{item.itemLevel}</span>
+                          <span className="bag-markers">
+                            {isNew(item.uid) && (
+                              <span className="bag-marker new">{B.markerNew}</span>
+                            )}
+                            {better && <span className="bag-marker better">▲</span>}
+                            {equippedHere && <span className="bag-marker equipped">E</span>}
+                            {marking && (locked || starterItem) && (
+                              <span className="bag-marker locked">🔒</span>
+                            )}
+                          </span>
+                        </button>
+                      </TierFrame>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </Panel>
+          <Panel className="bag-card" role="group" aria-label="Item card">
+            {card ? (
+              <ItemCard
+                key={card.uid}
+                item={card}
+                cls={cls}
+                slotLevel={level(card.slot)}
+                worn={worn(card.slot)}
+                equippedHere={loadout[card.slot] === card.uid}
+                wornBy={wornBy(card.uid)}
+                classLevel={progress.level}
+                onEquip={() => {
+                  const refused = campaignStore.equipItem(cls, card.uid);
+                  flash(refused, B.equippedMsg(itemName(card)));
+                }}
+                onUnequip={() => {
+                  const refused = campaignStore.unequipSlot(cls, card.slot);
+                  flash(refused, B.unequippedMsg(itemName(card)));
+                }}
+                onSalvage={() => askSalvage([card.uid])}
+                onReforge={(stat) => setReforging({ uid: card.uid, stat })}
               />
+            ) : (
+              <p className="meta-empty">{B.pick}</p>
             )}
           </Panel>
         </div>
-        <Panel title={E.finalStats} className="final-stats">
-          <table className="equipment-stats">
-            <thead>
-              <tr>
-                <th>Stat</th>
-                <th>{E.without}</th>
-                <th>{E.with}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {STAT_ROWS.map(([k, label, d]) => (
-                <tr key={k}>
-                  <td>{label}</td>
-                  <td>{formatStat(without[k], d)}</td>
-                  <td className={withGear[k] !== without[k] ? 'changed' : undefined}>
-                    {formatStat(withGear[k], d)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <p className="meta-note">{E.nextRun}</p>
-        </Panel>
       </section>
+      {expanding && expansionPrice !== null && (
+        <ConfirmModal
+          title={B.expandTitle(formatNumber(expansionPrice))}
+          onConfirm={() => {
+            setExpanding(false);
+            flash(
+              campaignStore.buyBagExpansion(),
+              B.expanded(bagCapacity(profile.bagExpansions + 1)),
+            );
+          }}
+          onCancel={() => setExpanding(false)}
+        >
+          <p>{B.expandText}</p>
+        </ConfirmModal>
+      )}
+      {reforging && reforgeTarget && (
+        <ConfirmModal
+          title={B.reforgeTitle(
+            AFFIX_RULES[reforging.stat].label,
+            formatNumber(reforgeCost(reforgeTarget)),
+          )}
+          onConfirm={() => {
+            const name = itemName(reforgeTarget);
+            setReforging(null);
+            flash(campaignStore.reforgeItem(reforging.uid, reforging.stat, cls), B.reforged(name));
+          }}
+          onCancel={() => setReforging(null)}
+        >
+          <p>{B.reforgeText}</p>
+        </ConfirmModal>
+      )}
+      {salvage && (
+        <SalvageConfirm
+          items={itemsOf(salvage.uids)}
+          step={salvage.step}
+          onConfirm={() => {
+            const legendary = itemsOf(salvage.uids).filter((i) => i.rarity === 'legendary');
+            if (salvage.step === 'total' && legendary.length)
+              setSalvage({ ...salvage, step: 'legendary' });
+            else runSalvage(salvage.uids);
+          }}
+          onCancel={() => setSalvage(null)}
+        />
+      )}
     </div>
   );
 }
 
-/** Original procedural hero silhouette (inline SVG). */
+function ItemCard({
+  item,
+  cls,
+  slotLevel,
+  worn,
+  equippedHere,
+  wornBy,
+  classLevel,
+  onEquip,
+  onUnequip,
+  onSalvage,
+  onReforge,
+}: {
+  item: ItemInstance;
+  cls: CharacterClass;
+  slotLevel: number;
+  worn: ItemInstance | null;
+  equippedHere: boolean;
+  wornBy: readonly CharacterClass[];
+  classLevel: number;
+  onEquip: () => void;
+  onUnequip: () => void;
+  onSalvage: () => void;
+  onReforge: (stat: AffixStat) => void;
+}) {
+  const [stat, setStat] = useState<AffixStat | ''>('');
+  const reforgeable = canReforge(item) && !isStarterUid(item.uid);
+  const starter = isStarterUid(item.uid);
+  const block = equipBlock(item, cls, classLevel);
+  const lines = slottedLines(item, cls, slotLevel, equippedHere ? null : worn);
+  return (
+    <div className="bag-card-body">
+      <div className="bag-card-head">
+        <ItemArt item={item} size="itemDetail" />
+        <div>
+          <h3 style={{ color: rarityColor(item.rarity) }}>{itemName(item)}</h3>
+          <p className="bag-card-meta">
+            {rarityLabel(item.rarity)} · {SLOT_LABELS[item.slot]} · Item level {item.itemLevel}
+            {slotLevel > 0 && ` · slot +${slotLevel}`}
+          </p>
+        </div>
+      </div>
+      <ul className="bag-card-stats">
+        {lines.map((l) => (
+          <li key={l.key}>
+            <span>
+              <StatName statKey={l.key} /> {l.value}
+            </span>
+            {l.deltaText !== undefined && (
+              <span
+                className={`bag-delta ${l.delta === null ? 'new' : l.delta! > 0 ? 'up' : l.delta! < 0 ? 'down' : 'same'}`}
+              >
+                {l.deltaText}
+              </span>
+            )}
+          </li>
+        ))}
+      </ul>
+      {reforgeable && (
+        <div className="bag-reforge" role="group" aria-label="Reforge">
+          <select
+            aria-label="Stat to reforge"
+            value={stat}
+            onChange={(e) => setStat(e.target.value as AffixStat | '')}
+          >
+            <option value="">{B.pickStat}</option>
+            {item.affixes.map((a) => (
+              <option key={a.stat} value={a.stat}>
+                {AFFIX_RULES[a.stat].label}
+              </option>
+            ))}
+          </select>
+          <Button
+            size="s"
+            disabledReason={stat ? null : B.pickStat}
+            onClick={() => stat && onReforge(stat)}
+          >
+            {B.reforge} ·{' '}
+            <span className="price-badge">
+              <CurrencyIcon kind="gold" label="Gold" /> {formatNumber(reforgeCost(item))}
+            </span>
+          </Button>
+        </div>
+      )}
+      {item.legendaryId && isLegendaryId(item.legendaryId) && (
+        <p className="bag-legendary-effect">
+          <strong>Unique:</strong> {LEGENDARY_TEXT[item.legendaryId]}
+        </p>
+      )}
+      {block === 'level' && <p className="bag-gate">{B.requires(item.itemLevel)}</p>}
+      {wornBy.length > 0 && (
+        <p className="bag-worn">{B.equippedBy(wornBy.map((c) => CLASS_LABELS[c]).join(', '))}</p>
+      )}
+      <div className="preview-actions">
+        {equippedHere ? (
+          !starter && <Button onClick={onUnequip}>{EN.meta.equipment.unequip}</Button>
+        ) : (
+          <Button
+            variant="primary"
+            disabledReason={
+              block === 'level'
+                ? B.requires(item.itemLevel)
+                : block === 'not-eligible'
+                  ? REFUSALS['not-eligible']
+                  : null
+            }
+            onClick={onEquip}
+          >
+            {EN.meta.equipment.equip}
+          </Button>
+        )}
+        {!starter && (
+          <Button
+            variant="danger"
+            disabledReason={
+              wornBy.length ? B.equippedBy(wornBy.map((c) => CLASS_LABELS[c]).join(', ')) : null
+            }
+            onClick={onSalvage}
+          >
+            {B.salvageOne(salvageOre(item))}
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function SalvageConfirm({
+  items,
+  step,
+  onConfirm,
+  onCancel,
+}: {
+  items: readonly ItemInstance[];
+  step: 'total' | 'legendary';
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  const legendary = items.filter((i) => i.rarity === 'legendary');
+  return step === 'total' ? (
+    <ConfirmModal
+      title={B.confirmTitle(items.length, salvageTotal(items))}
+      variant="danger"
+      confirmLabel={B.confirm}
+      onConfirm={onConfirm}
+      onCancel={onCancel}
+    >
+      <p>{B.confirmText}</p>
+    </ConfirmModal>
+  ) : (
+    <ConfirmModal
+      title={B.confirmLegendary(legendary.length)}
+      variant="danger"
+      confirmLabel={B.confirm}
+      onConfirm={onConfirm}
+      onCancel={onCancel}
+    >
+      <p>{legendary.map((i) => itemName(i)).join(', ')}</p>
+    </ConfirmModal>
+  );
+}
+
+/** «24%», «1,250»: a Stats line value (plain number or percent). */
+function summaryValue(line: StatSummaryLine, value = line.value): string {
+  return `${statNumber(value, line.decimals)}${line.unit}`;
+}
+/**
+ * Task 44 «Stats» (collapsible): final run-start values with the gear share, e.g.
+ * «Crit chance 24% (+9% gear)»; with an item card open, the change if it were equipped.
+ */
+function StatsPanel({
+  lines,
+  preview,
+}: {
+  lines: readonly StatSummaryLine[];
+  preview: readonly StatSummaryLine[] | null;
+}) {
+  return (
+    <details className="bag-stats" open>
+      <summary>Stats</summary>
+      <ul aria-label="Stats">
+        {lines.map((line, i) => {
+          const after = preview?.[i];
+          const diff = after ? after.value - line.value : 0;
+          const shown = Math.abs(diff) >= 0.5 * 10 ** -line.decimals;
+          const gear = Math.abs(line.gear) >= 0.5 * 10 ** -line.decimals;
+          const pet = Math.abs(line.pet) >= 0.5 * 10 ** -line.decimals;
+          return (
+            <li key={line.key}>
+              <span>{line.label}</span>
+              <span>
+                {summaryValue(line)}
+                {gear && (
+                  <small className="bag-stats-gear">
+                    {' '}
+                    ({line.gear > 0 ? '+' : '−'}
+                    {summaryValue(line, Math.abs(line.gear))} gear)
+                  </small>
+                )}
+                {pet && (
+                  <small className="bag-stats-gear">
+                    {' '}
+                    ({line.pet > 0 ? '+' : '−'}
+                    {summaryValue(line, Math.abs(line.pet))} pet)
+                  </small>
+                )}
+                {after && shown && (
+                  <small className={`bag-delta ${diff > 0 ? 'up' : 'down'}`}>
+                    {' '}
+                    {diff > 0 ? '+' : '−'}
+                    {summaryValue(line, Math.abs(diff))}
+                  </small>
+                )}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+    </details>
+  );
+}
+
 function DollSilhouette() {
   return (
     <svg className="doll-silhouette" viewBox="0 0 120 220" aria-hidden="true">
@@ -359,7 +737,7 @@ function DollSilhouette() {
   );
 }
 
-/** Task 20: the profile's one active pet — the same slot for every class; opens «Pets». */
+/** Task 20 / 45: the profile's one active pet — the same card for every class; opens «Pets». */
 function PetSlot() {
   const ui = useSyncExternalStore(campaignStore.subscribe, campaignStore.getSnapshot);
   const profile = ui.progression.profile!;

@@ -1,5 +1,6 @@
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
+import { brand, goTo, sections, startMap } from './e2e-nav.mjs';
 
 /**
  * Task 16 mobile e2e (Chromium device emulation with touch): touch joystick moves the hero, the
@@ -178,10 +179,9 @@ for (const viewport of [
 ]) {
   const tag = `${viewport.width}×${viewport.height}`;
   const { context, page, state, command, advance, touch } = await open(viewport);
-  // Start a map from the hub (touch tap on «Start run · map N»).
-  const start = page.getByRole('button', { name: /^Start run · map/ });
-  await tapTarget(start, `${tag} hub start`);
-  await start.tap();
+  // Start a map from the hub (Task 45: tap «To battle», then the map's «Play» button).
+  await tapTarget(page.locator('.hub-fight'), `${tag} hub «To battle»`);
+  await startMap(page, undefined, 'tap');
   await page.waitForFunction(() => window.__alpha.state().screen === 'playing');
   await command({ type: 'protection', enabled: true });
   await page.getByRole('button', { name: 'Hide' }).click();
@@ -231,94 +231,48 @@ for (const viewport of [
   }
   await page.locator('.results-actions').getByRole('button', { name: 'To menu' }).tap();
   await page.waitForFunction(() => window.__alpha.state().screen === 'menu');
-  // Menus: every screen opens without horizontal scroll; nav items are tap targets.
+  // Menus: every screen opens from its hub tile without horizontal scroll; tiles, the title and
+  // «← Home» are tap targets (Task 45: no top nav).
+  await tapTarget(brand(page), `${tag} title`);
   for (const name of MENU_PAGES) {
-    const nav = page.locator('.meta-nav').getByRole('button', { name, exact: true });
-    await nav.scrollIntoViewIfNeeded();
-    await tapTarget(nav, `${tag} nav «${name}»`);
-    await nav.tap();
+    if (name !== 'Home') {
+      await goTo(page, 'Home', 'tap');
+      const tile = sections(page).getByRole('button', { name, exact: true });
+      await tile.scrollIntoViewIfNeeded();
+      await tapTarget(tile, `${tag} tile «${name}»`);
+    }
+    await goTo(page, name, 'tap');
     await page.waitForTimeout(150);
+    if (name !== 'Home')
+      await tapTarget(page.getByRole('button', { name: '← Home', exact: true }), `${tag} «← Home»`);
     await noHorizontalScroll(page, `${tag} ${name}`);
   }
-  // Task 19: forge by touch — own an item with Gold + ore, tap it, tap «Upgrade» (one save).
+  // Task 40: equip by touch — own a Common helmet instance (item level 1), select it, «Equip».
   await page.evaluate(() => {
     const p = JSON.parse(localStorage.getItem('skazki.profile'));
-    p.gold += 200;
-    p.ore += 5;
-    p.ownedItems = [...p.ownedItems, 'guard_helm-t1'];
+    const uid = `i${p.nextItemNumber}`;
+    p.items = [...p.items, { uid, slot: 'helmet', itemLevel: 1, rarity: 'common', affixes: [] }];
+    p.nextItemNumber += 1;
     localStorage.setItem('skazki.profile', JSON.stringify(p));
   });
   await page.reload();
   await page.waitForFunction(() => !!window.__alpha);
-  const forgeNav = page.locator('.meta-nav').getByRole('button', { name: 'Forge', exact: true });
-  await forgeNav.scrollIntoViewIfNeeded();
-  await forgeNav.tap();
-  const helm = page.locator('.forge-card', { hasText: "Common Guard's Helm" });
-  await tapTarget(helm, `${tag} forge item`);
-  await helm.tap();
-  const up = page.getByRole('button', { name: /Upgrade to \+1/ });
-  await up.scrollIntoViewIfNeeded();
-  await tapTarget(up, `${tag} forge «Upgrade»`);
-  const before = await page.evaluate(() => JSON.parse(localStorage.getItem('skazki.profile')));
-  await up.tap();
-  await page.waitForFunction(
-    () => JSON.parse(localStorage.getItem('skazki.profile')).itemLevels['guard_helm-t1'] === 1,
-  );
-  const after = await page.evaluate(() => JSON.parse(localStorage.getItem('skazki.profile')));
-  assert.equal(after.gold, before.gold - 8, `${tag}: forge Gold`);
-  assert.equal(after.ore, before.ore - 1, `${tag}: forge ore`);
-  await page.getByRole('heading', { name: "Common Guard's Helm +1" }).waitFor();
-  await noHorizontalScroll(page, `${tag} forge`);
-  // Task 22: select an owned item → «Equip» visible without scrolling; the equipped item's
-  // details → «Upgrade in the forge» opens the forge on it; mode switch; back to Equipment.
-  const navTo = (name) => page.locator('.meta-nav').getByRole('button', { name, exact: true });
-  await navTo('Equipment').scrollIntoViewIfNeeded();
-  await navTo('Equipment').tap();
-  const helmCard = page.locator('.owned-cell .item-card', { hasText: "Common Guard's Helm +1" });
+  // Task 41: the Bag — tap the item, tap «Equip» on its card, then the slot row shows it.
+  // (Mobile is frozen: on a phone the card sits under the bag, so it is scrolled into view.)
+  await goTo(page, 'Equipment', 'tap');
+  const helmCard = page.getByRole('button', { name: /^Hunter's Hood, L1/ });
   await helmCard.scrollIntoViewIfNeeded();
   await helmCard.tap();
   const equipBtn = page
-    .getByRole('group', { name: 'Equipment preview' })
+    .getByRole('group', { name: 'Item card' })
     .getByRole('button', { name: 'Equip' });
-  // Measure the settled layout: the preview panel slides in (`panel-in`); measuring mid-animation
-  // gives a sub-pixel box (e.g. 43.99998 px high) that depends on timing.
-  await equipBtn.evaluate((el) =>
-    Promise.all(
-      el
-        .closest('.equipment-preview')
-        .getAnimations()
-        .map((a) => a.finished),
-    ),
-  );
-  const eb = await equipBtn.boundingBox();
-  const vp = page.viewportSize();
-  assert.ok(
-    eb && eb.y >= 0 && eb.y + eb.height <= vp.height,
-    `${tag}: «Equip» visible without scrolling`,
-  );
+  await equipBtn.scrollIntoViewIfNeeded();
   await tapTarget(equipBtn, `${tag} «Equip»`);
   await equipBtn.tap();
-  const helmSlot = page.getByRole('button', { name: /^Helmet: Common Guard's Helm \+1, details/ });
+  const helmSlot = page.getByRole('button', { name: "Helmet +0: Hunter's Hood" });
   await helmSlot.scrollIntoViewIfNeeded();
   await helmSlot.tap();
-  const toForge = page
-    .getByRole('group', { name: 'Equipped item' })
-    .getByRole('button', { name: /Upgrade in the forge/ });
-  await tapTarget(toForge, `${tag} «Upgrade in the forge»`);
-  await toForge.tap();
-  await page
-    .getByRole('group', { name: 'Item upgrade' })
-    .getByRole('heading', { name: "Common Guard's Helm +1" })
-    .waitFor();
-  const modeSwitch = page.getByRole('group', { name: 'Forge sections' });
-  const petsMode = modeSwitch.getByRole('button', { name: /Pets/ });
-  await tapTarget(petsMode, `${tag} forge mode switch`);
-  await petsMode.tap();
-  assert.equal(await petsMode.getAttribute('aria-pressed'), 'true');
-  await modeSwitch.getByRole('button', { name: /Items/ }).tap();
-  await page.getByRole('button', { name: /Back to equipment/ }).tap();
-  await page.getByRole('region', { name: /^Equipment:/ }).waitFor();
-  await noHorizontalScroll(page, `${tag} equipment details`);
+  await noHorizontalScroll(page, `${tag} bag`);
   // Task 20: pets by touch — shop tab (buy with confirmation), «Pets» page (activate), forge pet
   // tab (upgrade), then a run starts with the pet.
   await page.evaluate(() => {
@@ -332,9 +286,7 @@ for (const viewport of [
   });
   await page.reload();
   await page.waitForFunction(() => !!window.__alpha);
-  const nav = (name) => page.locator('.meta-nav').getByRole('button', { name, exact: true });
-  await nav('Shop').scrollIntoViewIfNeeded();
-  await nav('Shop').tap();
+  await goTo(page, 'Shop', 'tap');
   const petsTab = page.getByRole('group', { name: 'Shop slots' }).getByRole('button', {
     name: 'Pets',
   });
@@ -362,9 +314,8 @@ for (const viewport of [
   );
   await noHorizontalScroll(page, `${tag} shop pets`);
   // «Pets» page from the hub tile: make the owlet the active pet.
-  await nav('Home').scrollIntoViewIfNeeded();
-  await nav('Home').tap();
-  const tile = page.locator('.hub-tile', { hasText: 'Pets' });
+  await goTo(page, 'Home', 'tap');
+  const tile = page.locator('.hub-tile', { hasText: 'A companion on every run' }); // «Forge» mentions pets too
   await tile.scrollIntoViewIfNeeded();
   await tile.tap();
   const choose = page.getByRole('group', { name: 'Hoot the Owlet' }).getByRole('button', {
@@ -377,13 +328,8 @@ for (const viewport of [
     () => JSON.parse(localStorage.getItem('skazki.profile')).activePet === 'owlet',
   );
   await noHorizontalScroll(page, `${tag} pets page`);
-  // Forge → «Pets» → upgrade to level 2 (500 Gold, 10 ore).
-  await nav('Forge').scrollIntoViewIfNeeded();
-  await nav('Forge').tap();
-  await page
-    .getByRole('group', { name: 'Forge sections' })
-    .getByRole('button', { name: 'Pets' })
-    .evaluate((el) => el.click()); // under the DEV toggle (debug builds)
+  // Forge (pets only since Task 40) → upgrade to level 2 (500 Gold, 10 ore).
+  await goTo(page, 'Forge', 'tap');
   const upPet = page.getByRole('button', { name: /Upgrade to level 2/ });
   await upPet.scrollIntoViewIfNeeded();
   await tapTarget(upPet, `${tag} upgrade pet`);
@@ -397,9 +343,8 @@ for (const viewport of [
   assert.equal(afterPet.ore, beforePet.ore - 10, `${tag}: pet upgrade ore`);
   await noHorizontalScroll(page, `${tag} forge pets`);
   // A run brings the active pet (any class).
-  await nav('Home').scrollIntoViewIfNeeded();
-  await nav('Home').tap();
-  await page.getByRole('button', { name: /^Start run · map/ }).tap();
+  await goTo(page, 'Home', 'tap');
+  await startMap(page, undefined, 'tap');
   await page.waitForFunction(() => window.__alpha.state().screen === 'playing');
   assert.deepEqual(
     await page.evaluate(() => {
@@ -418,8 +363,7 @@ for (const viewport of [
   assert.match(await toast.innerText(), /Win on map 5/, `${tag}: quest toast`);
   await page.locator('.results-actions').getByRole('button', { name: 'To menu' }).tap();
   await page.waitForFunction(() => window.__alpha.state().screen === 'menu');
-  await nav('Home').scrollIntoViewIfNeeded();
-  await nav('Home').tap();
+  await goTo(page, 'Home', 'tap');
   const questsTile = page.locator('.hub-tile', { hasText: 'Quests' });
   await questsTile.scrollIntoViewIfNeeded();
   assert.ok(
@@ -437,7 +381,7 @@ for (const viewport of [
     JSON.parse(localStorage.getItem('skazki.profile')).questsClaimed.includes('campaign.map5'),
   );
   const afterClaim = await page.evaluate(() => JSON.parse(localStorage.getItem('skazki.profile')));
-  assert.equal(afterClaim.gold, beforeClaim.gold + 300, `${tag}: quest Gold`);
+  assert.equal(afterClaim.gold, beforeClaim.gold + 240, `${tag}: quest Gold`); // Task 40: 300 × 0.8
   assert.equal(afterClaim.ore, beforeClaim.ore + 10, `${tag}: quest ore`);
   await map5.getByText('Claimed').waitFor();
   await noHorizontalScroll(page, `${tag} quests`);
@@ -447,5 +391,5 @@ for (const viewport of [
 await browser.close();
 if (errors.length) throw new Error(errors.join('\n'));
 console.log(
-  'PASS mobile: touch joystick, dash button (= Space), multi-touch; 844×390 and 768×1024: run from the hub, move, dash, pick a card, results, all menu screens without horizontal scroll, tap targets ≥ 44 px; Task 19 forge upgrade by touch; Task 20 pets (buy, activate, upgrade, run with the pet) by touch; Task 21 quest toast, hub badge, claim by touch.',
+  'PASS mobile: touch joystick, dash button (= Space), multi-touch; 844×390 and 768×1024: run from the hub, move, dash, pick a card, results, all menu screens without horizontal scroll, tap targets ≥ 44 px; Task 45 Equipment: equip an item instance by touch, hub tiles + «← Home»; Task 20 pets (buy, activate, upgrade, run with the pet) by touch; Task 21 quest toast, hub badge, claim by touch.',
 );

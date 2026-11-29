@@ -1,14 +1,14 @@
 import { useState, useSyncExternalStore } from 'react';
 import { uiSound } from '../sound';
-import { findItem } from '../../equipment';
 import { PET_CONFIG, isPetId } from '../../pets';
 import { QUEST_GROUPS, QUEST_GROUP_LABELS, allQuestProgress, questPayout } from '../../quests';
 import type { QuestGroup, QuestProgress } from '../../quests';
 import type { PlayerProfile } from '../../profile';
 import { campaignStore } from '../campaign-state';
-import { Button, CurrencyBadge, formatGold, ItemIcon, OreBadge, ProgressBar, Tabs } from '../kit';
+import { Button, CurrencyBadge, formatGold, OreBadge, ProgressBar, Tabs } from '../kit';
 import { EN } from '../strings-en';
 import { PetPortrait } from '../pets/PetPortrait';
+import { HomeButton } from './HomeButton';
 
 const Q = EN.meta.quests;
 type GroupFilter = QuestGroup | 'all';
@@ -47,6 +47,7 @@ export function QuestsPage() {
   return (
     <div className="quests-screen">
       <header className="meta-page-head">
+        <HomeButton />
         <h2 className="meta-title">{Q.title}</h2>
         <label className="quests-filter">
           <input
@@ -104,7 +105,6 @@ function QuestRow({
 }) {
   const r = q.quest.reward;
   const pay = questPayout(profile, q.quest);
-  const item = r.item ? findItem(r.item) : null;
   return (
     <article
       className={`quest-row state-${q.state}`}
@@ -127,12 +127,6 @@ function QuestRow({
       <div className="quest-rewards" aria-label={Q.reward}>
         {r.gold ? <CurrencyBadge amount={r.gold} size="s" /> : null}
         {r.ore ? <OreBadge amount={r.ore} size="s" /> : null}
-        {item && (
-          <span className="quest-reward-item">
-            <ItemIcon templateId={item.templateId} size="itemSmall" />
-            {item.name}
-          </span>
-        )}
         {r.pet && isPetId(r.pet) && (
           <span className="quest-reward-pet">
             <PetPortrait id={r.pet} size={22} />
